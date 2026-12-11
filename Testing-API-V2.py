@@ -13,6 +13,9 @@ Flow
   3. shape rows -> same columns as the CSV script
   4. exclusions (Excel) -> HTTP 200 check -> Final Excel
 
+Credentials: put RF_API_KEY=... and RF_PROJECT_ID=... in a file named .env next to this script
+(or set them as environment variables).
+
 Windows (cmd):
   set RF_API_KEY=your_key_here
   python rf_admin_pages_api_kpi.py --project-id <PROJECT_UUID> --list-signatures     (step 1 only: see what matched)
@@ -32,12 +35,13 @@ import pandas as pd
 import requests
 
 try:
-    from rf_admin_pages_csv_kpi import (apply_exclusions, build_final_dataset, build_target_url, clean,
+    from rf_admin_pages_csv_kpi import (load_dotenv, apply_exclusions, build_final_dataset, build_target_url, clean,
                                         check_all_urls, load_exclusions, norm_domain, norm_port,
                                         write_excel)
 except ImportError:
     sys.exit("Put rf_admin_pages_csv_kpi.py in the same folder as this script (shared exclusion/validation code).")
 
+load_dotenv()          # picks up RF_API_KEY, RF_PROJECT_ID etc. from a .env file in the current folder
 log = logging.getLogger("admin_pages_api")
 BASE_URL = os.getenv("RF_BASE_URL", "https://api.securitytrails.com/v2")
 # A signature is treated as an "Admin page" signature when its name / id / description contains one of these
@@ -219,7 +223,7 @@ def asset_to_rows(asset, admin_ids, sig_names):
 # ----------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description="Admin Pages KPI via Recorded Future ASI API")
-    ap.add_argument("--project-id", default=os.getenv("RF_PROJECT_ID"))
+    ap.add_argument("--project-id", default=os.getenv("RF_PROJECT_ID"), help="or set RF_PROJECT_ID in .env")
     ap.add_argument("--exclusions", help="Excel with 'Domain name' and 'Open Port number' (default: exclusions.xlsx if present)")
     ap.add_argument("--match-apex", action="store_true")
     ap.add_argument("--signature-ids", help="Comma-separated signature IDs to use instead of keyword discovery")
