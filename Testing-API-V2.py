@@ -488,23 +488,90 @@ def build_final_dataset(df):
     return df[FINAL_COLUMNS].sort_values(["Domain name", "Target URL"]).reset_index(drop=True)
 
 
+def _excel_safe_value(value):
+    """Convert pandas/numpy scalar values to values openpyxl can store safely."""
+    if value is None:
+        return None
+    try:
+        missing = pd.isna(value)
+        if bool(missing):
+            return None
+    except (TypeError, ValueError):
+        pass
+
+    if isinstance(value, pd.Timestamp):
+        return value.to_pydatetime()
+
+    # Convert numpy scalar values (e.g. numpy.int64 / numpy.bool_) to Python scalars.
+    if hasattr(value, "item") and callable(value.item):
+        try:
+            value = value.item()
+        except (TypeError, ValueError):
+            pass
+    return value
+
+
+def _write_dataframe_to_sheet(ws, frame):
+    """Write a DataFrame directly to an openpyxl worksheet (no pandas ExcelWriter)."""
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    # Header row
+    for col_num, column_name in enumerate(frame.columns, start=1):
+        cell = ws.cell(row=1, column=col_num, value=str(column_name))
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill(fill_type="solid", fgColor="1F4E78")
+
+    # Data rows
+    for row_num, row in enumerate(frame.itertuples(index=False, name=None), start=2):
+        for col_num, value in enumerate(row, start=1):
+            value = _excel_safe_value(value)
+            cell = ws.cell(row=row_num, column=col_num, value=value)
+            # Treat API-sourced text literally; do not allow strings beginning with '='
+            # to become spreadsheet formulas.
+            if isinstance(value, str):
+                cell.data_type = "s"
+
+    # Readability and navigation
+    ws.freeze_panes = "A2"
+    if ws.max_row >= 1 and ws.max_column >= 1:
+        ws.auto_filter.ref = ws.dimensions
+
+    for col_num in range(1, ws.max_column + 1):
+        values = [ws.cell(row=r, column=col_num).value for r in range(1, ws.max_row + 1)]
+        max_length = max((len(str(v)) for v in values if v is not None), default=10)
+        ws.column_dimensions[get_column_letter(col_num)].width = min(60, max(12, max_length + 2))
+
+
 def write_excel(path, final, excluded, total):
-    live = final[final["HTTP Status"] == 200]
-    with pd.ExcelWriter(path, engine="openpyxl") as xw:
-        final.to_excel(xw, sheet_name="Final Dataset", index=False)
-        live.to_excel(xw, sheet_name="HTTP 200 only", index=False)
-        excluded.to_excel(xw, sheet_name="Excluded (audit)", index=False)
-        pd.DataFrame({
-            "Metric": ["Source rows (API)", "Removed by exclusions", "Final rows (all sites)", "  of which HTTP 200",
-                       "  of which not 200", "Unique hosts (all)", "Unique hosts (HTTP 200)", "Final rows without custom_tags"],
-            "Count": [total, len(excluded), len(final), len(live), len(final) - len(live), final["Domain name"].nunique(),
-                      live["Domain name"].nunique(), int((final["custom_tags"] == "").sum())],
-        }).to_excel(xw, sheet_name="Summary", index=False)
-        (final["HTTP Status"].astype(str).value_counts().rename_axis("HTTP Status").reset_index(name="Rows")
-         .to_excel(xw, sheet_name="Status breakdown", index=False))
-        for ws in xw.book.worksheets:
-            for col in ws.columns:
-                ws.column_dimensions[col[0].column_letter].width = min(60, max(len(str(c.value or "")) for c in col) + 2)
+    """Create the report directly with openpyxl, bypassing pandas.ExcelWriter."""
+    from openpyxl import Workbook
+
+    live = final[final["HTTP Status"] == 200].copy()
+    summary = pd.DataFrame({
+        "Metric": ["Source rows (API)", "Removed by exclusions", "Final rows (all sites)", "  of which HTTP 200",
+                   "  of which not 200", "Unique hosts (all)", "Unique hosts (HTTP 200)", "Final rows without custom_tags"],
+        "Count": [total, len(excluded), len(final), len(live), len(final) - len(live), final["Domain name"].nunique(),
+                  live["Domain name"].nunique(), int((final["custom_tags"] == "").sum())],
+    })
+    status_breakdown = (final["HTTP Status"].astype(str).value_counts()
+                        .rename_axis("HTTP Status").reset_index(name="Rows"))
+
+    workbook = Workbook()
+    sheets = [
+        ("Final Dataset", final),
+        ("HTTP 200 only", live),
+        ("Excluded (audit)", excluded),
+        ("Summary", summary),
+        ("Status breakdown", status_breakdown),
+    ]
+
+    for index, (sheet_name, frame) in enumerate(sheets):
+        worksheet = workbook.active if index == 0 else workbook.create_sheet()
+        worksheet.title = sheet_name
+        _write_dataframe_to_sheet(worksheet, frame)
+
+    workbook.save(str(path))
 
 
 # =====================================================================================
